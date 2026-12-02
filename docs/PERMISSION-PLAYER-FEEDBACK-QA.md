@@ -5,7 +5,7 @@ This feature branch changes the menu and helper messages. It does not change inp
 ## Automated checks completed
 
 - [x] JavaScript tests pass, including recovery guide actions and clearing a stale trusted report after revocation.
-- [x] Native policy tests pass, including the distinction between no player, ambiguous controls, and an incomplete Accessibility scan.
+- [x] Native policy tests pass, including the distinction between no player, ambiguous controls, an incomplete Accessibility scan, and a same-browser window switch with no detectable player.
 - [x] ARM64 helper compiles and the packaged app passes structural verification.
 
 ## Physical checks on the local packaged build (2026-12-02)
@@ -15,7 +15,7 @@ This feature branch changes the menu and helper messages. It does not change inp
 - [x] A stale enabled switch was observed. The guide described the PaperMode-only reset; quitting the QA build, resetting only PaperMode's grant, reopening it, and enabling its new entry restored **Ready**. No unrelated app grant was changed.
 - [x] On a Chrome tab without video, the card said **No compatible video found**; the lock and two-second unlock still worked.
 - [x] On YouTube watch pages in Chrome, Safari, and Firefox, the owner confirmed pause/resume, both seek directions, and two-second unlock on this packaged QA build.
-- [ ] Switch the foreground video window after locking. PaperMode refuses the old target with a **Video window changed** message and unlock still works.
+- [ ] Physically switch to another window of the same browser after locking, including a window without video. Play/pause and seek should both report **Video window changed**; unlock should still work. The failure classification is covered by native policy tests, but this browser transition has not been exercised on the rebuilt app.
 - [x] On a supported Chrome course player, focus on the volume control led to **Seek needs video focus**; the volume stayed unchanged.
 - [x] After QA, the local build was quit and the published `/Applications/PaperMode.app` was reopened. Its PaperMode-only grant was restored; the menu showed **Ready** with Start enabled.
 

@@ -11,6 +11,7 @@ final class PlaybackTarget {
     private var deadline: TimeInterval = 0
     private var queryFailed = false
     private var scanIssue: PlaybackIssue = .noVideo
+    private var scanWindow: AXUIElement?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private func prepareQuery(_ element: AXUIElement) -> Bool {
         guard !isCancelled, let timeout = PlaybackBudget.timeout(now: now, deadline: deadline) else {
@@ -221,6 +222,7 @@ final class PlaybackTarget {
         defer { deadline = operationDeadline }
         queryFailed = false
         scanIssue = .noVideo
+        scanWindow = nil
         defer { if queryFailed { scanIssue = .unresponsive } }
         let root = AXUIElementCreateApplication(pid)
         // Firefox initializes its web-content Accessibility tree when a client
@@ -232,6 +234,7 @@ final class PlaybackTarget {
             return nil
         }
         let window = unsafeBitCast(raw, to: AXUIElement.self)
+        scanWindow = window
         var found: [(AXUIElement, AXUIElement, PlayerContext?, [AXUIElement])] = []
         var udemyRewind: [ScanPart] = []
         var udemyForward: [ScanPart] = []
@@ -439,6 +442,25 @@ final class PlaybackTarget {
         }
         return true
     }
+    private func failedActionIssue(saved: Target?, fallback: PlaybackIssue) -> PlaybackIssue {
+        guard let saved else { return fallback }
+        let sameProcess = NSWorkspace.shared.frontmostApplication?.processIdentifier == saved.pid
+        guard sameProcess else { return .windowChanged }
+        // A scan may find no player in a newly focused window. Keep the window
+        // observed by that scan, then make one fresh bounded AX check to cover
+        // a switch that occurred after the scan.
+        var observedWindow = scanWindow
+        if now < deadline && !isCancelled {
+            let root = AXUIElementCreateApplication(saved.pid)
+            if let raw = value(root, "AXFocusedWindow"), CFGetTypeID(raw) == AXUIElementGetTypeID() {
+                observedWindow = unsafeBitCast(raw, to: AXUIElement.self)
+            }
+        }
+        return PlaybackIssue.action(sameProcess: sameProcess,
+            sameWindow: observedWindow.map { CFEqual($0, saved.window) },
+            queryFailed: queryFailed, expired: now >= deadline || isCancelled,
+            scanIssue: scanIssue, fallback: fallback)
+    }
     private func awaitReadiness(_ anchor: Target, deadline: TimeInterval, completion: @escaping (Bool, String?) -> Void) {
         self.deadline = deadline
         guard now < deadline, !isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == anchor.pid else {
@@ -481,6 +503,8 @@ final class PlaybackTarget {
         queue.async { [self] in
             deadline = expiresAt
             queryFailed = false
+            scanIssue = .controlsChanged
+            scanWindow = nil
             var message = PlaybackIssue.controlsChanged.message
             if let saved = target, now < expiresAt, !isCancelled,
                NSWorkspace.shared.frontmostApplication?.processIdentifier == saved.pid,
@@ -502,14 +526,7 @@ final class PlaybackTarget {
                     diagnostic(["playback": "request", "result": "activation-unavailable"])
                 }
             } else {
-                if let saved = target,
-                   NSWorkspace.shared.frontmostApplication?.processIdentifier != saved.pid {
-                    message = PlaybackIssue.windowChanged.message
-                } else if queryFailed || now >= expiresAt {
-                    message = PlaybackIssue.unresponsive.message
-                } else if scanIssue == .ambiguous {
-                    message = PlaybackIssue.ambiguous.message
-                }
+                message = failedActionIssue(saved: target, fallback: .controlsChanged).message
                 diagnostic(["playback": "request", "result": "target-unavailable"])
             }
             DispatchQueue.main.async { completion(message) }
@@ -521,6 +538,8 @@ final class PlaybackTarget {
         queue.async { [self] in
             deadline = expiresAt
             queryFailed = false
+            scanIssue = .controlsChanged
+            scanWindow = nil
             var message = PlaybackIssue.seekUnavailable.message
             if let saved = target, now < expiresAt, !isCancelled,
                NSWorkspace.shared.frontmostApplication?.processIdentifier == saved.pid,
@@ -559,13 +578,8 @@ final class PlaybackTarget {
                     diagnostic(["playback": "seek", "method": focusedArrow ? "focused-arrow" : "timeline-click",
                                 "result": sent ? "sent" : "failed"])
                 }
-            } else if let saved = target,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier != saved.pid {
-                message = PlaybackIssue.windowChanged.message
-            } else if queryFailed || now >= expiresAt {
-                message = PlaybackIssue.unresponsive.message
-            } else if scanIssue == .ambiguous {
-                message = PlaybackIssue.ambiguous.message
+            } else {
+                message = failedActionIssue(saved: target, fallback: .seekUnavailable).message
             }
             DispatchQueue.main.async { completion(message) }
         }

@@ -10,6 +10,14 @@ enum PlaybackIssue: Equatable {
         return .controlsChanged
     }
 
+    static func action(sameProcess: Bool, sameWindow: Bool?, queryFailed: Bool,
+                       expired: Bool, scanIssue: Self, fallback: Self) -> Self {
+        if !sameProcess || sameWindow == false { return .windowChanged }
+        if queryFailed || expired { return .unresponsive }
+        if scanIssue == .ambiguous { return .ambiguous }
+        return fallback
+    }
+
     var message: String {
         return switch self {
         case .browserNotFront: "Bring a Chrome, Safari or Firefox video forward"
