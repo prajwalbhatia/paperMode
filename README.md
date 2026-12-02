@@ -40,7 +40,6 @@ PaperMode checks GitHub for newer releases and can alert you while idle. **Check
 
 - Built-in keyboard, trackpad, pointer, and recognized media-key blocking passed on the development Mac. External keyboards and mice remain unverified. Power and unknown system events are deliberately passed through.
 - Player compatibility depends on the browser and the player's Accessibility layout. English control labels and an unambiguous player are currently required.
-- The v0.1.4 ZIP passed source, signature, architecture, package, and checksum checks, including a download from the draft release. Owner physical checks passed on an earlier local packaged build with the same runtime code. The exact published ZIP has not been physically installed or lock tested; see [release QA](docs/RELEASE-QA-0.1.4-preview.1.md).
 
 ## Development
 
