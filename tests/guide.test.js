@@ -38,6 +38,35 @@ test('granted permission offers Got it and never requests again', async t => {
   assert.deepEqual(shown[0].buttons, ['Got it']);
   assert.equal(requests(), 0);
 });
+test('recovery gives separate settings and recheck actions for a missing grant', async t => {
+  let checks = 0;
+  const { guide, shown, requests } = setup(t, {
+    dialog: { showMessageBox: async options => { shown.push(options); return { response: 1 }; } },
+    checkPermission: async () => { checks++; }
+  });
+  await guide.show({ recovery: true });
+  assert.equal(shown[0].message, 'Restore Accessibility access');
+  assert.deepEqual(shown[0].buttons, ['Open Settings', 'Check again', 'Not now']);
+  assert.match(shown[0].detail, /Remove only PaperMode’s old entry/);
+  assert.equal(checks, 1);
+  assert.equal(requests(), 0);
+});
+test('recovery settings action opens permission settings once', async t => {
+  let checks = 0;
+  const { guide, requests } = setup(t, {
+    dialog: { showMessageBox: async () => ({ response: 0 }) },
+    checkPermission: async () => { checks++; }
+  });
+  await guide.show({ recovery: true });
+  assert.equal(requests(), 1);
+  assert.equal(checks, 0);
+});
+test('recovery skips reset steps after permission becomes trusted', async t => {
+  const { guide, shown, requests } = setup(t, { needsPermission: () => false });
+  await guide.show({ recovery: true });
+  assert.deepEqual(shown[0].buttons, ['Got it']);
+  assert.equal(requests(), 0);
+});
 test('guide deduplicates and ignores permission action after quit or session start', async t => {
   let resolve, allowed = true, count = 0;
   const { guide, requests } = setup(t, {

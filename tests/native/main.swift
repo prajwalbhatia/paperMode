@@ -4,6 +4,33 @@ func check(_ condition: @autoclosure () -> Bool, _ name: String) {
     guard condition() else { fatalError("FAIL: \(name)") }
     print("PASS: \(name)")
 }
+check(PlaybackIssue.scan(candidateCount: 0, incomplete: false, queryFailed: false) == .noVideo,
+      "missing player has a specific hint")
+check(PlaybackIssue.scan(candidateCount: 2, incomplete: false, queryFailed: false) == .ambiguous,
+      "ambiguous controls have a specific hint")
+check(PlaybackIssue.scan(candidateCount: 1, incomplete: true, queryFailed: false) == .unresponsive,
+      "incomplete scan does not claim the player is absent")
+check(PlaybackIssue.scan(candidateCount: 1, incomplete: false, queryFailed: true) == .unresponsive,
+      "Accessibility failure does not claim the player is absent")
+check(PlaybackIssue.scan(candidateCount: 1, incomplete: false, queryFailed: false) == .controlsChanged,
+      "unusable controls have a specific hint")
+for fallback in [PlaybackIssue.controlsChanged, .seekUnavailable] {
+    check(PlaybackIssue.action(sameProcess: true, sameWindow: false, queryFailed: false,
+        expired: false, scanIssue: .noVideo, fallback: fallback) == .windowChanged,
+        "same-browser window switch overrides \(fallback) even without a player")
+}
+check(PlaybackIssue.action(sameProcess: true, sameWindow: false, queryFailed: true,
+    expired: false, scanIssue: .unresponsive, fallback: .seekUnavailable) == .windowChanged,
+    "observed window switch takes precedence over scan failure")
+check(PlaybackIssue.action(sameProcess: true, sameWindow: true, queryFailed: false,
+    expired: false, scanIssue: .ambiguous, fallback: .controlsChanged) == .ambiguous,
+    "same-window ambiguity keeps its specific hint")
+check(PlaybackIssue.action(sameProcess: true, sameWindow: true, queryFailed: false,
+    expired: false, scanIssue: .noVideo, fallback: .seekUnavailable) == .seekUnavailable,
+    "same-window seek failure keeps its specific hint")
+check(PlaybackIssue.action(sameProcess: false, sameWindow: nil, queryFailed: false,
+    expired: false, scanIssue: .noVideo, fallback: .controlsChanged) == .windowChanged,
+    "switching to another app reports a changed window")
 var chord = UnlockChord()
 chord.update(letterDown: true, modifiersHeld: true, now: 10)
 check(!chord.isComplete(now: 11.99), "requires full two seconds")

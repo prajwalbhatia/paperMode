@@ -69,8 +69,10 @@ class SessionController extends EventEmitter {
         if (this.session !== session) return;
         this.session = null;
         if (this.disposed) return;
-        if (reason === 'accessibility-required' || reason === 'permission-revoked') this.update('permission-required', reason);
-        else if (['shortcut', 'system-sleep', 'session-inactive', 'app-quit', 'development-test-ended'].includes(reason)) {
+        if (reason === 'accessibility-required' || reason === 'permission-revoked') {
+          this.report = null;
+          this.update('permission-required', reason);
+        } else if (['shortcut', 'system-sleep', 'session-inactive', 'app-quit', 'development-test-ended'].includes(reason)) {
           this.update('ready', reason);
           void this.refresh();
         } else this.update('error', reason);

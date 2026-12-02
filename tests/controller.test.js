@@ -49,9 +49,11 @@ for (const [report, state] of [[{ ...good, accessibilityTrusted: false }, 'permi
 }
 test('permission revocation moves to permission-required after cleanup', async () => {
   const { controller, sessions } = setup();
+  controller.applyReport(good);
   await controller.start();
   sessions[0].emit('closed', { reason: 'permission-revoked' });
   assert.equal(controller.snapshot.state, 'permission-required');
+  assert.equal(controller.report, null, 'recovery must not use a stale trusted report');
 });
 test('helper failure is an error and stale session events cannot change a new session', async () => {
   const { controller, sessions } = setup();

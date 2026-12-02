@@ -79,3 +79,45 @@ test('menu can start during a persistent shortcut conflict; retries recover with
     assert.equal(registrations, 2);
   }
 });
+
+test('permission-required menu opens recovery guide and restores normal action after recheck', async () => {
+  let menu, guideOptions, controller;
+  class Controller extends EventEmitter {
+    constructor() { super(); controller = this; }
+    snapshot = { state: 'permission-required', reason: 'accessibility-required' };
+    report = { accessibilityTrusted: false };
+    async refresh() {}
+  }
+  class Tray {
+    isDestroyed() { return false; }
+    setToolTip() {}
+    setTitle() {}
+    setContextMenu(value) { menu = value; }
+  }
+  const app = Object.assign(new EventEmitter(), {
+    getPath: () => '/unused-test-profile', setName() {}, requestSingleInstanceLock: () => true,
+    whenReady: () => Promise.resolve(), dock: { hide() {} }
+  });
+  const electron = { app, Tray, Menu: { buildFromTemplate: x => x },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false, setTemplateImage() {} }) },
+    globalShortcut: { register: () => true }, powerMonitor: new EventEmitter() };
+  vm.runInNewContext(readFileSync(join(__dirname, '../src/main/index.js'), 'utf8'), {
+    require: id => ({ electron, 'node:path': require('node:path'), '../../package.json': require('../package.json'),
+      './updates': { checkForUpdates: async () => null },
+      './automatic-updates': { AutomaticUpdateAlerts: class { start() {} stop() {} onStateChange() {} } },
+      './helper': { helperPath: () => 'helper' },
+      './guide': { UsageGuide: class { async show(options) { guideOptions = options; } } },
+      './guide-window': { GuideWindow: class {} },
+      './controller': { SessionController: Controller }, './session': { HelperSession: class {} } })[id],
+    __dirname, process: { argv: [] }, console,
+    setInterval: () => {}, clearInterval() {}, setTimeout, clearTimeout
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(menu.find(item => item.label === 'Start PaperMode').enabled, false);
+  menu.find(item => item.label === 'Fix Accessibility…').click();
+  assert.equal(guideOptions.recovery, true);
+  controller.snapshot = { state: 'ready', reason: null };
+  controller.emit('change');
+  assert.equal(menu.find(item => item.label === 'Start PaperMode').enabled, true);
+  assert.ok(menu.some(item => item.label === 'Enable Accessibility…'));
+});
