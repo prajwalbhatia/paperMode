@@ -10,6 +10,7 @@ final class PlaybackTarget {
     // Accessed only on the serial AX queue. All AX objects share this operation budget.
     private var deadline: TimeInterval = 0
     private var queryFailed = false
+    private var scanIssue: PlaybackIssue = .noVideo
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private func prepareQuery(_ element: AXUIElement) -> Bool {
         guard !isCancelled, let timeout = PlaybackBudget.timeout(now: now, deadline: deadline) else {
@@ -179,7 +180,8 @@ final class PlaybackTarget {
             title: string(focused, "AXTitle"), description: string(focused, "AXDescription"),
             directPlayerChild: CFEqual(rawParent, target.player))
     }
-    private func sendFocusedArrow(_ target: Target, direction: Int) -> Bool {
+    private enum ArrowResult: Equatable { case sent, needsFocus, failed }
+    private func sendFocusedArrow(_ target: Target, direction: Int) -> ArrowResult {
         let browser = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let firefox = browser == "org.mozilla.firefox" &&
             (PlaybackPolicy.isYouTubePlayerDocument(target.url) || PlaybackPolicy.isGeneralVideoDocument(target.url))
@@ -189,18 +191,19 @@ final class PlaybackTarget {
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
         diagnostic(["playback": "focused-arrow-check", "eligible": firefox || chromeCourse,
                     "focused": focused, "timely": timely, "foreground": foreground])
+        if (firefox || chromeCourse) && !focused && timely && foreground { return .needsFocus }
         guard (firefox || chromeCourse), focused, timely, foreground,
-              let source = CGEventSource(stateID: .privateState) else { return false }
+              let source = CGEventSource(stateID: .privateState) else { return .failed }
         let keycode = CGKeyCode(direction < 0 ? 123 : 124)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false) else { return false }
-        guard stillOnTarget(target) else { return false }
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false) else { return .failed }
+        guard stillOnTarget(target) else { return .failed }
         for event in [down, up] {
             event.flags = []
             event.setIntegerValueField(.eventSourceUserData, value: SeekClick.marker)
             event.post(tap: .cghidEventTap)
         }
-        return true
+        return .sent
     }
     private final class PlayerContext {
         let element: AXUIElement
@@ -217,12 +220,17 @@ final class PlaybackTarget {
         deadline = min(deadline, now + 2)
         defer { deadline = operationDeadline }
         queryFailed = false
+        scanIssue = .noVideo
+        defer { if queryFailed { scanIssue = .unresponsive } }
         let root = AXUIElementCreateApplication(pid)
         // Firefox initializes its web-content Accessibility tree when a client
         // reads AXRole on the application element. Without this, its window may
         // expose only browser chrome and no player controls.
         _ = string(root, "AXRole")
-        guard let raw = value(root, "AXFocusedWindow"), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        guard let raw = value(root, "AXFocusedWindow"), CFGetTypeID(raw) == AXUIElementGetTypeID() else {
+            scanIssue = queryFailed ? .unresponsive : .noVideo
+            return nil
+        }
         let window = unsafeBitCast(raw, to: AXUIElement.self)
         var found: [(AXUIElement, AXUIElement, PlayerContext?, [AXUIElement])] = []
         var udemyRewind: [ScanPart] = []
@@ -280,6 +288,7 @@ final class PlaybackTarget {
             }
         }
         walk(window, nil, nil, [], 0)
+        scanIssue = PlaybackIssue.scan(candidateCount: found.count, incomplete: incomplete, queryFailed: queryFailed)
         diagnostic(["playback": "scan", "visited": visited, "incomplete": incomplete || queryFailed, "candidates": found.count])
         if !incomplete, !queryFailed, found.count == 1, let candidate = found.first,
            candidate.2 == nil, PlaybackPolicy.isUdemyLectureDocument(documentURL(candidate.1)) {
@@ -388,8 +397,7 @@ final class PlaybackTarget {
         let supported = PlaybackPolicy.isSupportedBrowser(app?.bundleIdentifier)
         diagnostic(["playback": "bind", "browser": app?.bundleIdentifier ?? "none", "supported": supported])
         guard supported else {
-            let hint = "Chrome, Safari or Firefox video not in front"
-            DispatchQueue.main.async { completion(false, hint) }
+            DispatchQueue.main.async { completion(false, PlaybackIssue.browserNotFront.message) }
             return
         }
         let pid = supported ? app?.processIdentifier : nil
@@ -397,7 +405,7 @@ final class PlaybackTarget {
         queue.async { [self] in
             deadline = expiresAt
             guard let pid, !isCancelled else {
-                DispatchQueue.main.async { completion(false, nil) }; return
+                DispatchQueue.main.async { completion(false, PlaybackIssue.windowChanged.message) }; return
             }
             awaitInitialScan(pid: pid, deadline: expiresAt, completion: completion)
         }
@@ -407,7 +415,9 @@ final class PlaybackTarget {
         guard now < deadline, !isCancelled,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
             diagnostic(["playback": "binding-ended", "reason": "no-player-before-deadline"])
-            DispatchQueue.main.async { completion(false, nil) }; return
+            let issue: PlaybackIssue = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                ? scanIssue : .windowChanged
+            DispatchQueue.main.async { completion(false, issue.message) }; return
         }
         if let anchor = scan(pid: pid, requirePress: false) {
             awaitReadiness(anchor, deadline: deadline, completion: completion)
@@ -433,7 +443,9 @@ final class PlaybackTarget {
         self.deadline = deadline
         guard now < deadline, !isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == anchor.pid else {
             diagnostic(["playback": "binding-ended", "reason": "target-changed-or-unavailable"])
-            DispatchQueue.main.async { completion(false, nil) }; return
+            let issue: PlaybackIssue = NSWorkspace.shared.frontmostApplication?.processIdentifier == anchor.pid
+                ? scanIssue : .windowChanged
+            DispatchQueue.main.async { completion(false, issue.message) }; return
         }
         guard let current = scan(pid: anchor.pid, requirePress: false) else {
             queue.asyncAfter(deadline: .now() + 0.25) { [self] in
@@ -443,7 +455,7 @@ final class PlaybackTarget {
         }
         guard sameTarget(anchor, current) else {
             diagnostic(["playback": "binding-ended", "reason": "target-changed"])
-            DispatchQueue.main.async { completion(false, nil) }; return
+            DispatchQueue.main.async { completion(false, PlaybackIssue.windowChanged.message) }; return
         }
         let decision = PlaybackReadiness.decide(cancelled: isCancelled,
             sameTarget: !queryFailed, actionable: canActivate(current.button),
@@ -455,7 +467,8 @@ final class PlaybackTarget {
             DispatchQueue.main.async { completion(true, nil) }
         case .stop:
             diagnostic(["playback": "binding-ended", "reason": "player-not-ready"])
-            DispatchQueue.main.async { completion(false, nil) }
+            let issue: PlaybackIssue = queryFailed ? .unresponsive : .controlsChanged
+            DispatchQueue.main.async { completion(false, issue.message) }
         case .wait:
             queue.asyncAfter(deadline: .now() + 0.25) { [self] in
                 awaitReadiness(anchor, deadline: deadline, completion: completion)
@@ -468,7 +481,7 @@ final class PlaybackTarget {
         queue.async { [self] in
             deadline = expiresAt
             queryFailed = false
-            var message = "Player unavailable · unlock to control video"
+            var message = PlaybackIssue.controlsChanged.message
             if let saved = target, now < expiresAt, !isCancelled,
                NSWorkspace.shared.frontmostApplication?.processIdentifier == saved.pid,
                let current = scan(pid: saved.pid),
@@ -479,15 +492,24 @@ final class PlaybackTarget {
                 // Some course players expose a visible button without AXPress.
                 if canPress(current.button) && prepareQuery(current.button) && stillOnTarget(current) {
                     let result = AXUIElementPerformAction(current.button, "AXPress" as CFString)
-                    message = result == .success ? "Playback requested · check the video" : "Request failed · unlock to control video"
+                    message = result == .success ? "Playback requested · check the video" : "Player refused request · unlock to control"
                     diagnostic(["playback": "request", "method": "AXPress", "result": result == .success ? "sent" : "action-failed"])
                 } else if !queryFailed, clickButton(current.button, target: current) {
                     message = "Playback requested · check the video"
                     diagnostic(["playback": "request", "method": "button-click", "result": "sent"])
                 } else {
+                    message = queryFailed ? PlaybackIssue.unresponsive.message : PlaybackIssue.controlsChanged.message
                     diagnostic(["playback": "request", "result": "activation-unavailable"])
                 }
             } else {
+                if let saved = target,
+                   NSWorkspace.shared.frontmostApplication?.processIdentifier != saved.pid {
+                    message = PlaybackIssue.windowChanged.message
+                } else if queryFailed || now >= expiresAt {
+                    message = PlaybackIssue.unresponsive.message
+                } else if scanIssue == .ambiguous {
+                    message = PlaybackIssue.ambiguous.message
+                }
                 diagnostic(["playback": "request", "result": "target-unavailable"])
             }
             DispatchQueue.main.async { completion(message) }
@@ -499,7 +521,7 @@ final class PlaybackTarget {
         queue.async { [self] in
             deadline = expiresAt
             queryFailed = false
-            var message = "Seek unavailable · unlock to control video"
+            var message = PlaybackIssue.seekUnavailable.message
             if let saved = target, now < expiresAt, !isCancelled,
                NSWorkspace.shared.frontmostApplication?.processIdentifier == saved.pid,
                let current = scan(pid: saved.pid, requirePress: false), sameTarget(saved, current),
@@ -527,14 +549,23 @@ final class PlaybackTarget {
                          PlaybackPolicy.isTPStreamsEmbedDocument(saved.url))
                     // These players seek with a plain arrow only when their
                     // selected video surface has focus. Other players use the slider.
-                    let sent = focusedArrow
-                        ? sendFocusedArrow(current, direction: direction)
-                        : clickTimeline(current.timeline, target: current, current: resolved.values.current, next: next,
-                            minimum: resolved.values.minimum, maximum: resolved.values.maximum)
-                    message = sent ? "Seek requested · check the video" : "Seek unavailable · unlock to control video"
+                    let arrow = focusedArrow ? sendFocusedArrow(current, direction: direction) : nil
+                    let sent = arrow == .sent || (!focusedArrow &&
+                        clickTimeline(current.timeline, target: current, current: resolved.values.current, next: next,
+                            minimum: resolved.values.minimum, maximum: resolved.values.maximum))
+                    message = sent ? "Seek requested · check the video" : arrow == .needsFocus ?
+                        PlaybackIssue.seekNeedsFocus.message :
+                        (queryFailed ? PlaybackIssue.unresponsive.message : PlaybackIssue.seekUnavailable.message)
                     diagnostic(["playback": "seek", "method": focusedArrow ? "focused-arrow" : "timeline-click",
                                 "result": sent ? "sent" : "failed"])
                 }
+            } else if let saved = target,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier != saved.pid {
+                message = PlaybackIssue.windowChanged.message
+            } else if queryFailed || now >= expiresAt {
+                message = PlaybackIssue.unresponsive.message
+            } else if scanIssue == .ambiguous {
+                message = PlaybackIssue.ambiguous.message
             }
             DispatchQueue.main.async { completion(message) }
         }

@@ -25,8 +25,8 @@ const messages = {
   'session-inactive': 'Session ended when your Mac was locked.',
   'app-quit': 'Session ended.',
   'development-test-ended': 'Development safety limit reached.',
-  'accessibility-required': 'Enable Accessibility. If it is already on, open the guide for recovery steps.',
-  'permission-revoked': 'Accessibility permission was removed. Input has been released.',
+  'accessibility-required': 'Accessibility is unavailable. Choose Fix Accessibility… for steps.',
+  'permission-revoked': 'Accessibility was removed. Input is released; choose Fix Accessibility…',
   'unsupported-keyboard-layout': 'Select a layout with L at the standard keyboard position.',
   'keyboard-layout-changed': 'The keyboard layout changed. Check permission and layout before restarting.',
   'helper-start-timeout': 'The helper did not start in time. Try again.',
@@ -121,7 +121,9 @@ function render() {
     { type: 'separator' },
     { label: 'Start PaperMode', enabled: !quitting && !smokeTest && !guide?.isOpen && !checkingUpdates && !updateDialogOpen && state === 'ready' && !controller.session && !controller.busy,
       click: startSession },
-    { label: 'Enable Accessibility…', enabled: !guide?.isOpen && !controller.session && !controller.busy, click: enableAccessibility },
+    { label: state === 'permission-required' ? 'Fix Accessibility…' : 'Enable Accessibility…',
+      enabled: !guide?.isOpen && !controller.session && !controller.busy,
+      click: state === 'permission-required' ? () => void guide.show({ recovery: true }) : enableAccessibility },
     { label: 'Check permission and layout', enabled: !guide?.isOpen && !controller.session && !controller.busy, click: () => void controller.refresh() },
     { label: 'How to use PaperMode', enabled: !guide?.isOpen && !controller.session && !controller.busy, click: () => void guide.show() },
     { label: checkingUpdates ? 'Checking for updates…' : updateDialogOpen ? 'Update message open…' : 'Check for Updates…', enabled: !quitting && !smokeTest && !guide?.isOpen && !controller.session && !controller.busy && !checkingUpdates && !updateDialogOpen,
@@ -147,8 +149,9 @@ else {
     guide = new UsageGuide(join(app.getPath('userData'), 'welcome.json'), {
       dialog: new GuideWindow({ BrowserWindow, ipcMain, screen }),
       canShow: () => !quitting && !controller.session && !controller.busy,
-      needsPermission: () => controller.report?.accessibilityTrusted !== true,
+      needsPermission: () => controller.snapshot.state === 'permission-required' || controller.report?.accessibilityTrusted !== true,
       requestPermission: enableAccessibility,
+      checkPermission: () => controller.refresh(),
       onVisibilityChange: () => { render(); updateAlerts?.onStateChange(); },
       onError: () => { if (!quitting) controller.update('error', 'help-unavailable'); }
     });

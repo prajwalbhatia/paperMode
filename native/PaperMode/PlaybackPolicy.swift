@@ -1,5 +1,29 @@
 import Foundation
 
+enum PlaybackIssue: Equatable {
+    case browserNotFront, noVideo, ambiguous, unresponsive, controlsChanged, windowChanged, seekUnavailable, seekNeedsFocus
+
+    static func scan(candidateCount: Int, incomplete: Bool, queryFailed: Bool) -> Self {
+        if incomplete || queryFailed { return .unresponsive }
+        if candidateCount == 0 { return .noVideo }
+        if candidateCount > 1 { return .ambiguous }
+        return .controlsChanged
+    }
+
+    var message: String {
+        return switch self {
+        case .browserNotFront: "Bring a Chrome, Safari or Firefox video forward"
+        case .noVideo: "No compatible video found · unlock to control"
+        case .ambiguous: "Multiple player controls · unlock to control"
+        case .unresponsive: "Player did not respond · unlock to control"
+        case .controlsChanged: "Player controls changed · unlock to control"
+        case .windowChanged: "Video window changed · unlock to control"
+        case .seekUnavailable: "Seek controls unavailable · unlock to control"
+        case .seekNeedsFocus: "Seek needs video focus · unlock and click it"
+        }
+    }
+}
+
 struct PlaybackPolicy {
     static let maxAccessibilityDepth = 50
     static func isSupportedBrowser(_ bundleID: String?) -> Bool {
